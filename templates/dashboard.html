@@ -1,0 +1,167 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Buyer Readiness Dashboard</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body { font-family: Arial, sans-serif; background: #f0f2f5; color: #333; }
+
+    header {
+      background: #1a1a2e;
+      color: white;
+      padding: 20px 32px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+    header h1 { font-size: 1.4em; font-weight: 700; }
+    header span { font-size: 0.85em; opacity: 0.6; }
+
+    .container { max-width: 1200px; margin: 0 auto; padding: 28px 20px; }
+
+    /* Stat cards */
+    .stats { display: grid; grid-template-columns: repeat(4, 1fr); gap: 16px; margin-bottom: 28px; }
+    .card {
+      background: white; border-radius: 10px; padding: 20px 24px;
+      box-shadow: 0 1px 4px rgba(0,0,0,0.08);
+      border-top: 4px solid #ccc;
+    }
+    .card.total  { border-color: #4361ee; }
+    .card.green  { border-color: #2dc653; }
+    .card.yellow { border-color: #f4a100; }
+    .card.red    { border-color: #e63946; }
+    .card-num  { font-size: 2.2em; font-weight: 700; line-height: 1; margin-bottom: 4px; }
+    .card.total  .card-num { color: #4361ee; }
+    .card.green  .card-num { color: #2dc653; }
+    .card.yellow .card-num { color: #f4a100; }
+    .card.red    .card-num { color: #e63946; }
+    .card-label { font-size: 0.85em; color: #777; }
+
+    /* Filters */
+    .filters { display: flex; gap: 10px; margin-bottom: 20px; flex-wrap: wrap; align-items: center; }
+    .filters span { font-size: 0.85em; color: #888; margin-right: 4px; }
+    .btn {
+      padding: 8px 18px; border: none; border-radius: 20px;
+      cursor: pointer; font-size: 0.85em; font-weight: 600;
+      text-decoration: none; display: inline-block;
+      transition: opacity 0.15s;
+    }
+    .btn:hover { opacity: 0.82; }
+    .btn-all    { background: #e8e8f0; color: #333; }
+    .btn-green  { background: #2dc653; color: white; }
+    .btn-yellow { background: #f4a100; color: white; }
+    .btn-red    { background: #e63946; color: white; }
+    .btn.active { box-shadow: 0 0 0 3px rgba(0,0,0,0.18); }
+
+    /* Table */
+    .table-wrap {
+      background: white; border-radius: 10px;
+      box-shadow: 0 1px 4px rgba(0,0,0,0.08);
+      overflow: hidden;
+    }
+    table { width: 100%; border-collapse: collapse; font-size: 0.9em; }
+    thead tr { background: #1a1a2e; color: white; }
+    th { padding: 14px 16px; text-align: left; font-weight: 600; white-space: nowrap; }
+    td { padding: 13px 16px; border-bottom: 1px solid #f0f0f0; vertical-align: middle; }
+    tbody tr:last-child td { border-bottom: none; }
+    tbody tr:hover { background: #fafbff; }
+
+    .badge {
+      display: inline-block; padding: 3px 10px; border-radius: 12px;
+      font-size: 0.78em; font-weight: 700; letter-spacing: 0.5px;
+    }
+    .badge-GREEN  { background: #d4f5dc; color: #1a7a32; }
+    .badge-YELLOW { background: #fff3cd; color: #8a5e00; }
+    .badge-RED    { background: #fde8ea; color: #9b1c24; }
+
+    .empty { text-align: center; padding: 48px; color: #aaa; font-size: 1em; }
+
+    @media (max-width: 768px) {
+      .stats { grid-template-columns: repeat(2, 1fr); }
+      table { font-size: 0.8em; }
+      th, td { padding: 10px 10px; }
+    }
+  </style>
+</head>
+<body>
+
+<header>
+  <h1>Buyer Readiness Dashboard</h1>
+  <span>Lead Triage System</span>
+</header>
+
+<div class="container">
+
+  <div class="stats">
+    <div class="card total">
+      <div class="card-num">{{ total }}</div>
+      <div class="card-label">Total Leads</div>
+    </div>
+    <div class="card green">
+      <div class="card-num">{{ green_count }}</div>
+      <div class="card-label">GREEN — Hot</div>
+    </div>
+    <div class="card yellow">
+      <div class="card-num">{{ yellow_count }}</div>
+      <div class="card-label">YELLOW — Warm</div>
+    </div>
+    <div class="card red">
+      <div class="card-num">{{ red_count }}</div>
+      <div class="card-label">RED — Cold</div>
+    </div>
+  </div>
+
+  <div class="filters">
+    <span>Filter:</span>
+    <a href="/dashboard" class="btn btn-all {% if not active_filter %}active{% endif %}">All</a>
+    <a href="/dashboard?filter=GREEN"  class="btn btn-green  {% if active_filter == 'GREEN' %}active{% endif %}">GREEN</a>
+    <a href="/dashboard?filter=YELLOW" class="btn btn-yellow {% if active_filter == 'YELLOW' %}active{% endif %}">YELLOW</a>
+    <a href="/dashboard?filter=RED"    class="btn btn-red    {% if active_filter == 'RED' %}active{% endif %}">RED</a>
+  </div>
+
+  <div class="table-wrap">
+    {% if leads %}
+    <table>
+      <thead>
+        <tr>
+          <th>#</th>
+          <th>Name</th>
+          <th>Email</th>
+          <th>Phone</th>
+          <th>Budget</th>
+          <th>Timeline</th>
+          <th>Pre-Approved</th>
+          <th>Score</th>
+          <th>Status</th>
+          <th>Assigned Agent</th>
+          <th>Date</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for lead in leads %}
+        <tr>
+          <td style="color:#aaa">{{ lead.id }}</td>
+          <td><strong>{{ lead.name }}</strong></td>
+          <td>{{ lead.email }}</td>
+          <td>{{ lead.phone }}</td>
+          <td>${{ "{:,}".format(lead.budget) }}</td>
+          <td>{{ lead.timeline_months }} mo</td>
+          <td>{{ "Yes" if lead.pre_approved else "No" }}</td>
+          <td><strong>{{ lead.score }}</strong></td>
+          <td><span class="badge badge-{{ lead.classification }}">{{ lead.classification }}</span></td>
+          <td>{{ lead.agent.name if lead.agent else "—" }}</td>
+          <td style="color:#aaa; white-space:nowrap">{{ lead.created_at.strftime("%b %d, %Y") }}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+    {% else %}
+    <div class="empty">No leads found{% if active_filter %} for {{ active_filter }}{% endif %}.</div>
+    {% endif %}
+  </div>
+
+</div>
+</body>
+</html>

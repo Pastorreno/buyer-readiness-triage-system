@@ -3,3 +3,6 @@ uvicorn
 pydantic
 sendgrid
 twilio
+sqlalchemy
+jinja2
+httpx
