@@ -1,4 +1,5 @@
 import os
+import httpx
 from fastapi import FastAPI, Request
 from pydantic import BaseModel
 from typing import Optional
@@ -14,6 +15,16 @@ TWILIO_ACCOUNT_SID = os.getenv("TWILIO_ACCOUNT_SID")
 TWILIO_AUTH_TOKEN = os.getenv("TWILIO_AUTH_TOKEN")
 TWILIO_PHONE_NUMBER = os.getenv("TWILIO_PHONE_NUMBER")
 FROM_EMAIL = os.getenv("FROM_EMAIL")
+TELEGRAM_BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN")
+TELEGRAM_CHAT_ID = os.getenv("TELEGRAM_CHAT_ID")
+
+TELEGRAM_API = f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}"
+
+# In-memory lead store — resets on restart, fine for v1
+leads_db: dict[int, dict] = {}
+lead_counter = 0
+
+CLASSIFICATION_EMOJI = {"GREEN": "🟢", "YELLOW": "🟡", "RED": "🔴"}
 
 
 class Lead(BaseModel):
@@ -73,9 +84,66 @@ def send_sms(to_phone, name, classification):
                            from_=TWILIO_PHONE_NUMBER, to=to_phone)
 
 
+async def send_telegram(chat_id: str | int, text: str) -> None:
+    if not TELEGRAM_BOT_TOKEN:
+        return
+    async with httpx.AsyncClient() as client:
+        await client.post(f"{TELEGRAM_API}/sendMessage", json={
+            "chat_id": chat_id,
+            "text": text,
+            "parse_mode": "HTML",
+        })
+
+
+async def notify_telegram_new_lead(lead_id: int, lead: Lead, classification: str) -> None:
+    emoji = CLASSIFICATION_EMOJI[classification]
+    budget_fmt = f"${lead.budget:,}" if lead.budget else "Not specified"
+    text = (
+        f"<b>New Lead Classified</b>\n\n"
+        f"ID: <code>#{lead_id}</code>\n"
+        f"Name: {lead.name}\n"
+        f"Status: {emoji} <b>{classification}</b>\n"
+        f"Budget: {budget_fmt}\n"
+        f"Timeline: {lead.timeline_months} month(s)\n"
+        f"Pre-approved: {'Yes' if lead.pre_approved else 'No'}\n"
+        f"Has agent: {'Yes' if lead.has_agent else 'No'}"
+    )
+    if lead.notes:
+        text += f"\nNotes: {lead.notes}"
+    await send_telegram(TELEGRAM_CHAT_ID, text)
+
+
+def format_lead_detail(lead_id: int) -> str:
+    if lead_id not in leads_db:
+        return f"Lead #{lead_id} not found."
+    r = leads_db[lead_id]
+    lead = r["lead"]
+    classification = r["classification"]
+    emoji = CLASSIFICATION_EMOJI[classification]
+    budget_fmt = f"${lead['budget']:,}" if lead.get("budget") else "Not specified"
+    return (
+        f"<b>Lead #{lead_id}</b>\n\n"
+        f"Name: {lead['name']}\n"
+        f"Email: {lead['email']}\n"
+        f"Phone: {lead['phone']}\n"
+        f"Status: {emoji} <b>{classification}</b>\n"
+        f"Budget: {budget_fmt}\n"
+        f"Timeline: {lead['timeline_months']} month(s)\n"
+        f"Pre-approved: {'Yes' if lead.get('pre_approved') else 'No'}\n"
+        f"Has agent: {'Yes' if lead.get('has_agent') else 'No'}"
+        + (f"\nNotes: {lead['notes']}" if lead.get("notes") else "")
+    )
+
+
 @app.post("/webhook/new-lead")
 async def new_lead(lead: Lead):
+    global lead_counter
+    lead_counter += 1
+    lead_id = lead_counter
+
     classification = classify_lead(lead)
+    leads_db[lead_id] = {"lead": lead.model_dump(), "classification": classification}
+
     try:
         send_email(lead.email, lead.name, classification)
     except Exception as e:
@@ -84,9 +152,47 @@ async def new_lead(lead: Lead):
         send_sms(lead.phone, lead.name, classification)
     except Exception as e:
         print(f"SMS error: {e}")
-    return {"status": "success", "lead": lead.name,
-            "classification": classification,
-            "message": f"Lead classified as {classification}. Notifications sent."}
+    try:
+        await notify_telegram_new_lead(lead_id, lead, classification)
+    except Exception as e:
+        print(f"Telegram error: {e}")
+
+    return {
+        "status": "success",
+        "lead_id": lead_id,
+        "lead": lead.name,
+        "classification": classification,
+        "message": f"Lead classified as {classification}. Notifications sent.",
+    }
+
+
+@app.post("/webhook/telegram")
+async def telegram_webhook(request: Request):
+    data = await request.json()
+    message = data.get("message") or data.get("edited_message")
+    if not message:
+        return {"ok": True}
+
+    chat_id = message["chat"]["id"]
+    text = message.get("text", "").strip()
+
+    if text == "/health":
+        reply = (
+            f"<b>System Status</b>\n\n"
+            f"Status: OK\n"
+            f"Leads processed: {lead_counter}"
+        )
+        await send_telegram(chat_id, reply)
+
+    elif text.startswith("/lead"):
+        parts = text.split(maxsplit=1)
+        if len(parts) < 2 or not parts[1].lstrip("#").isdigit():
+            await send_telegram(chat_id, "Usage: /lead <id>  e.g. /lead 3")
+        else:
+            lead_id = int(parts[1].lstrip("#"))
+            await send_telegram(chat_id, format_lead_detail(lead_id))
+
+    return {"ok": True}
 
 
 @app.get("/")
