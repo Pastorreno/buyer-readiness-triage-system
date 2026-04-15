@@ -18,7 +18,13 @@ FROM_EMAIL = os.getenv("FROM_EMAIL")
 TELEGRAM_BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN")
 TELEGRAM_CHAT_ID = os.getenv("TELEGRAM_CHAT_ID")
 
-TELEGRAM_API = f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}"
+TELEGRAM_API_BASE = "https://api.telegram.org/bot"
+
+
+def telegram_api_url(path: str) -> str:
+    """Build Telegram API URL at call time so a missing env var is caught early."""
+    token = os.getenv("TELEGRAM_BOT_TOKEN") or TELEGRAM_BOT_TOKEN
+    return f"{TELEGRAM_API_BASE}{token}/{path}"
 
 # In-memory lead store — resets on restart, fine for v1
 leads_db: dict[int, dict] = {}
@@ -86,13 +92,16 @@ def send_sms(to_phone, name, classification):
 
 async def send_telegram(chat_id: str | int, text: str) -> None:
     if not TELEGRAM_BOT_TOKEN:
+        print("Telegram error: TELEGRAM_BOT_TOKEN is not set")
         return
-    async with httpx.AsyncClient() as client:
-        await client.post(f"{TELEGRAM_API}/sendMessage", json={
+    async with httpx.AsyncClient(timeout=10) as client:
+        resp = await client.post(telegram_api_url("sendMessage"), json={
             "chat_id": chat_id,
             "text": text,
             "parse_mode": "HTML",
         })
+    if not resp.json().get("ok"):
+        print(f"Telegram API error: {resp.status_code} {resp.text}")
 
 
 async def notify_telegram_new_lead(lead_id: int, lead: Lead, classification: str) -> None:
@@ -174,7 +183,9 @@ async def telegram_webhook(request: Request):
         return {"ok": True}
 
     chat_id = message["chat"]["id"]
-    text = message.get("text", "").strip()
+    # Strip bot username suffix so commands work in groups (/health@botname → /health)
+    raw = message.get("text", "").strip()
+    text = raw.split("@")[0] if raw.startswith("/") else raw
 
     if text == "/health":
         reply = (
