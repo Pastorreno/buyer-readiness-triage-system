@@ -16,15 +16,10 @@ TWILIO_AUTH_TOKEN = os.getenv("TWILIO_AUTH_TOKEN")
 TWILIO_PHONE_NUMBER = os.getenv("TWILIO_PHONE_NUMBER")
 FROM_EMAIL = os.getenv("FROM_EMAIL")
 TELEGRAM_BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN")
+TELEGRAM_BOT_TOKEN_BACKUP = os.getenv("TELEGRAM_BOT_TOKEN_BACKUP")
 TELEGRAM_CHAT_ID = os.getenv("TELEGRAM_CHAT_ID")
 
 TELEGRAM_API_BASE = "https://api.telegram.org/bot"
-
-
-def telegram_api_url(path: str) -> str:
-    """Build Telegram API URL at call time so a missing env var is caught early."""
-    token = os.getenv("TELEGRAM_BOT_TOKEN") or TELEGRAM_BOT_TOKEN
-    return f"{TELEGRAM_API_BASE}{token}/{path}"
 
 # In-memory lead store — resets on restart, fine for v1
 leads_db: dict[int, dict] = {}
@@ -91,17 +86,21 @@ def send_sms(to_phone, name, classification):
 
 
 async def send_telegram(chat_id: str | int, text: str) -> None:
-    if not TELEGRAM_BOT_TOKEN:
-        print("Telegram error: TELEGRAM_BOT_TOKEN is not set")
+    tokens = [t for t in [TELEGRAM_BOT_TOKEN, TELEGRAM_BOT_TOKEN_BACKUP] if t]
+    if not tokens:
+        print("Telegram error: no bot token configured")
         return
     async with httpx.AsyncClient(timeout=10) as client:
-        resp = await client.post(telegram_api_url("sendMessage"), json={
-            "chat_id": chat_id,
-            "text": text,
-            "parse_mode": "HTML",
-        })
-    if not resp.json().get("ok"):
-        print(f"Telegram API error: {resp.status_code} {resp.text}")
+        for i, token in enumerate(tokens):
+            resp = await client.post(
+                f"{TELEGRAM_API_BASE}{token}/sendMessage",
+                json={"chat_id": chat_id, "text": text, "parse_mode": "HTML"},
+            )
+            if resp.json().get("ok"):
+                return
+            label = "primary" if i == 0 else "backup"
+            print(f"Telegram API error ({label} token): {resp.status_code} {resp.text}")
+    print("Telegram error: all tokens failed")
 
 
 async def notify_telegram_new_lead(lead_id: int, lead: Lead, classification: str) -> None:
