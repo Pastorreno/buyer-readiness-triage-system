@@ -3,3 +3,4 @@ uvicorn
 pydantic
 sendgrid
 twilio
+ollama

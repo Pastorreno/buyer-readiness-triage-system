@@ -5,6 +5,7 @@ from typing import Optional
 import sendgrid
 from sendgrid.helpers.mail import Mail
 from twilio.rest import Client
+from ollama import Client as OllamaClient
 
 app = FastAPI(title="Buyer Readiness Triage System")
 
@@ -14,6 +15,10 @@ TWILIO_ACCOUNT_SID = os.getenv("TWILIO_ACCOUNT_SID")
 TWILIO_AUTH_TOKEN = os.getenv("TWILIO_AUTH_TOKEN")
 TWILIO_PHONE_NUMBER = os.getenv("TWILIO_PHONE_NUMBER")
 FROM_EMAIL = os.getenv("FROM_EMAIL")
+OLLAMA_HOST = os.getenv("OLLAMA_HOST", "http://localhost:11434")
+OLLAMA_MODEL = os.getenv("OLLAMA_MODEL", "glm-5.2:cloud")
+
+ollama_client = OllamaClient(host=OLLAMA_HOST)
 
 
 class Lead(BaseModel):
@@ -49,16 +54,35 @@ def classify_lead(lead: Lead) -> str:
         return "RED"
 
 
-def send_email(to_email, name, classification):
+def get_llm_insight(lead: Lead, classification: str) -> Optional[str]:
+    prompt = (
+        f"A real estate lead named {lead.name} was triaged as {classification}.\n"
+        f"Details: pre_approved={lead.pre_approved}, timeline_months={lead.timeline_months}, "
+        f"has_agent={lead.has_agent}, budget={lead.budget}.\n"
+        f"Notes: {lead.notes or 'None'}\n\n"
+        "In 1-2 sentences, give the agent a personalized talking point for "
+        "following up with this lead."
+    )
+    response = ollama_client.chat(
+        model=OLLAMA_MODEL,
+        messages=[{"role": "user", "content": prompt}],
+    )
+    return response["message"]["content"].strip()
+
+
+def send_email(to_email, name, classification, llm_insight=None):
     messages = {
         "GREEN": {"subject": "Ready to Buy!", "body": f"Hi {name}, you are ready to start your home search!"},
         "YELLOW": {"subject": "Almost Ready!", "body": f"Hi {name}, let us help you get ready to buy."},
         "RED": {"subject": "Start Your Journey", "body": f"Hi {name}, here are resources to help you prepare."}
     }
     msg_data = messages.get(classification, messages["RED"])
+    body = msg_data["body"]
+    if llm_insight:
+        body += f"\n\nAgent note: {llm_insight}"
     sg = sendgrid.SendGridAPIClient(api_key=SENDGRID_API_KEY)
     message = Mail(from_email=FROM_EMAIL, to_emails=to_email,
-                   subject=msg_data["subject"], plain_text_content=msg_data["body"])
+                   subject=msg_data["subject"], plain_text_content=body)
     sg.send(message)
 
 
@@ -76,8 +100,13 @@ def send_sms(to_phone, name, classification):
 @app.post("/webhook/new-lead")
 async def new_lead(lead: Lead):
     classification = classify_lead(lead)
+    llm_insight = None
     try:
-        send_email(lead.email, lead.name, classification)
+        llm_insight = get_llm_insight(lead, classification)
+    except Exception as e:
+        print(f"LLM insight error: {e}")
+    try:
+        send_email(lead.email, lead.name, classification, llm_insight)
     except Exception as e:
         print(f"Email error: {e}")
     try:
@@ -86,6 +115,7 @@ async def new_lead(lead: Lead):
         print(f"SMS error: {e}")
     return {"status": "success", "lead": lead.name,
             "classification": classification,
+            "llm_insight": llm_insight,
             "message": f"Lead classified as {classification}. Notifications sent."}
 
 
