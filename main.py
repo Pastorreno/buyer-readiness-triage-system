@@ -1,10 +1,15 @@
+import asyncio
+import logging
 import os
 from fastapi import FastAPI, Request
 from pydantic import BaseModel
 from typing import Optional
+import httpx
 import sendgrid
 from sendgrid.helpers.mail import Mail
 from twilio.rest import Client
+
+logger = logging.getLogger("buyer_readiness_triage")
 
 app = FastAPI(title="Buyer Readiness Triage System")
 
@@ -14,6 +19,26 @@ TWILIO_ACCOUNT_SID = os.getenv("TWILIO_ACCOUNT_SID")
 TWILIO_AUTH_TOKEN = os.getenv("TWILIO_AUTH_TOKEN")
 TWILIO_PHONE_NUMBER = os.getenv("TWILIO_PHONE_NUMBER")
 FROM_EMAIL = os.getenv("FROM_EMAIL")
+HEALTHCHECKS_PING_URL = os.getenv("HEALTHCHECKS_PING_URL")
+HEALTHCHECKS_PING_INTERVAL_SECONDS = int(os.getenv("HEALTHCHECKS_PING_INTERVAL_SECONDS", "300"))
+
+
+async def healthcheck_ping_loop():
+    async with httpx.AsyncClient(timeout=10) as client:
+        while True:
+            try:
+                await client.get(HEALTHCHECKS_PING_URL)
+            except httpx.HTTPError as e:
+                logger.warning(f"Healthcheck ping failed: {e}")
+            await asyncio.sleep(HEALTHCHECKS_PING_INTERVAL_SECONDS)
+
+
+@app.on_event("startup")
+async def start_healthcheck_ping():
+    if HEALTHCHECKS_PING_URL:
+        asyncio.create_task(healthcheck_ping_loop())
+    else:
+        logger.info("HEALTHCHECKS_PING_URL not set; skipping healthcheck pings.")
 
 
 class Lead(BaseModel):
